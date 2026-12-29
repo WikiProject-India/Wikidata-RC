@@ -101,6 +101,18 @@ OAuth 2, always acting as the logged-in person and within their own rights.
 | Rollback | Rollbackers, administrators, Wikidata staff |
 | Warn user | Anyone who can edit the talk page |
 
+Register one OAuth 2 app on [Meta-Wiki](https://meta.wikimedia.org/wiki/Special:OAuthConsumerRegistration/propose), not on Wikidata. Grants, checked against [Wikidata's list](https://www.wikidata.org/wiki/Special:ListGrants) on 27 December 2026:
+
+| Grant | Needed for |
+|---|---|
+| Basic rights (`basic`) | Always included |
+| Patrol changes to pages (`patrol`) | Mark patrolled |
+| Rollback changes to pages (`rollback`) | Rollback |
+| Edit existing pages (`editpage`) | Undo, and warnings on an existing talk page |
+| Create, edit, and move pages (`createeditmovepage`) | Warnings to users who have no talk page yet |
+
+The last grant is broad. Leave it out at first, and link to the talk page when it doesn't exist.
+
 - Tokens are encrypted in the database and never sent to the browser.
 - Every action needs CSRF protection, a fresh check that the edit is still the latest, and an edit summary naming the tool.
 - Undo, rollback and warnings ask for confirmation. There are no bulk reverts in the first release.
@@ -152,7 +164,6 @@ Remove `html/v2` and `uwsgi.ini`. Replace the GitHub Pages workflow with one tha
 | Can `action=edit` with `undo` revert a Wikidata item edit? | If not, undo needs another method | Before phase 3 |
 | Is there a reliable signal when an edit is patrolled or reverted elsewhere? | Needed for the "already handled" markers | Phase 1 |
 | What are the exact Toolforge job limits? | I read 3 continuous jobs and 4 GB a job from a summary, not the original text. The plan uses 2 jobs | Phase 1 |
-| Which OAuth grants cover patrol and rollback? | Needed for the application | Phase 3 |
 
 ## Risks
 
