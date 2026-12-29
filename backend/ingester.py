@@ -4,14 +4,15 @@ import asyncio
 import json
 import logging
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
+from datetime import timedelta
 
 import httpx
 
 from . import config
 from .db import make_engine
 from .parse import parse_event, user_kind
-from .store import Store
+from .store import Store, now
 from .wikimedia import Wikimedia
 
 log = logging.getLogger("ingester")
@@ -21,6 +22,10 @@ BATCH_ROWS = 500
 MAX_CATCH_UP_HOURS = 24
 USER_CACHE_SECONDS = 600
 REPAIR_SECONDS = 30
+REPAIR_ROWS = 200
+REPAIR_ATTEMPTS = 20
+# When further behind than this, save edits at once and look up details later.
+BEHIND = timedelta(minutes=5)
 
 
 def too_old(event_id):
@@ -38,6 +43,7 @@ class Ingester:
         self.wm = wikimedia
         self.queue = asyncio.Queue(maxsize=5000)
         self._users = OrderedDict()
+        self._attempts = Counter()
 
     async def read_stream(self):
         last_id = await asyncio.to_thread(self.store.last_event_id)
@@ -81,7 +87,8 @@ class Ingester:
             # After a restart some edits arrive twice; don't look them up again.
             known = await asyncio.to_thread(self.store.known, [r["rev_id"] for r in rows])
             rows = [r for r in rows if r["rev_id"] not in known]
-            await self.add_details(rows)
+            if rows and now() - rows[-1]["ts"] < BEHIND:
+                await self.add_details(rows)
             for row in rows:
                 # Wikidata indexes new items and coordinates a little later, so look again.
                 if row["is_new_item"] or row["property"] == "P625":
@@ -127,11 +134,26 @@ class Ingester:
 
     async def repair(self):
         while True:
-            await asyncio.sleep(REPAIR_SECONDS)
-            rows = await asyncio.to_thread(self.store.incomplete)
-            if rows:
-                await self.add_details(rows)
-                await asyncio.to_thread(self.store.update_details, rows)
+            if not await self.repair_once():
+                await asyncio.sleep(REPAIR_SECONDS)
+
+    async def repair_once(self):
+        """Fill in missing details. Returns True if there is more to do right away."""
+        rows = await asyncio.to_thread(self.store.incomplete, REPAIR_ROWS)
+        await self.add_details(rows)
+        failed = 0
+        for row in rows:
+            if row["complete"]:
+                self._attempts.pop(row["rev_id"], None)
+                continue
+            failed += 1
+            self._attempts[row["rev_id"]] += 1
+            if self._attempts[row["rev_id"]] >= REPAIR_ATTEMPTS:
+                del self._attempts[row["rev_id"]]
+                row["complete"] = True  # give up, so it doesn't hold up the others
+        if rows:
+            await asyncio.to_thread(self.store.update_details, rows)
+        return len(rows) == REPAIR_ROWS and not failed
 
     async def clean_up(self):
         while True:

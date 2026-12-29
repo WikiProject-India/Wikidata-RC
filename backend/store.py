@@ -112,24 +112,36 @@ class Store:
                     unpatrolled=unpatrolled, with_location=located,
                 ))
 
-    def incomplete(self, limit=200):
-        """Rows whose lookups failed or were too early, oldest first."""
+    def incomplete(self, limit):
+        """Rows still missing details: unpatrolled ones first, then the newest."""
+        query = select(edits).where(
+            edits.c.complete.is_(False),
+            edits.c.ts < now() - timedelta(seconds=30),
+            edits.c.ts > now() - timedelta(hours=25),
+        ).order_by(edits.c.ts.desc())
         with self.engine.connect() as conn:
-            rows = conn.execute(
-                select(edits).where(
-                    edits.c.complete.is_(False),
-                    edits.c.ts < now() - timedelta(seconds=30),
-                    edits.c.ts > now() - timedelta(hours=2),
-                ).order_by(edits.c.ts).limit(limit)
-            ).mappings()
+            rows = []
+            for patrolled in (False, True):
+                rows += conn.execute(
+                    query.where(edits.c.patrolled.is_(patrolled)).limit(limit - len(rows))
+                ).mappings().all()
             return [dict(r) for r in rows]
 
     def update_details(self, rows):
         fields = ("label", "description", "lat", "lon", "risk", "user_kind",
                   "user_edits", "user_since", "complete")
         with self.engine.begin() as conn:
+            unlocated = set(conn.execute(select(edits.c.rev_id).where(
+                edits.c.rev_id.in_([r["rev_id"] for r in rows]), edits.c.lat.is_(None)
+            )).scalars())
             for row in rows:
                 self._change(conn, edits.c.rev_id == row["rev_id"], **{f: row[f] for f in fields})
+                if row["lat"] is not None and row["rev_id"] in unlocated:
+                    # The hourly totals were counted before the location was known.
+                    conn.execute(update(hourly).where(
+                        hourly.c.hour == row["ts"].replace(minute=0, second=0, microsecond=0),
+                        hourly.c.action == row["action"],
+                    ).values(with_location=hourly.c.with_location + 1))
 
     def delete_old(self, keep_all_days, keep_review_days):
         # coalesce: comparing a missing score gives NULL, which would never be deleted.

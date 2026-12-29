@@ -23,6 +23,7 @@ log = logging.getLogger("web")
 DIST = Path(__file__).resolve().parent.parent / "dist"
 POLL_SECONDS = 2
 STATUS_SECONDS = 15
+POLL_ROWS = 1000
 MAX_LISTENERS = 500
 
 # Allow only what the site uses: map images, and diffs from Wikidata.
@@ -61,7 +62,7 @@ class Broadcaster:
                 return []
             rows = conn.execute(
                 select(edits).where(edits.c.version > self.version)
-                .order_by(edits.c.version).limit(1000)
+                .order_by(edits.c.version).limit(POLL_ROWS)
             ).mappings()
             rows = [dict(r) for r in rows]
         if rows:
@@ -70,6 +71,7 @@ class Broadcaster:
 
     async def run(self):
         while True:
+            rows = []
             try:
                 rows = await asyncio.to_thread(self._changes)
                 for listener in list(self.listeners):
@@ -84,7 +86,8 @@ class Broadcaster:
                             listener.put_nowait(None)
             except Exception:
                 log.exception("Could not read new edits")
-            await asyncio.sleep(POLL_SECONDS)
+            # A full read means there is more waiting, such as after an outage.
+            await asyncio.sleep(0 if len(rows) == POLL_ROWS else POLL_SECONDS)
 
 
 def create_app(engine=None):

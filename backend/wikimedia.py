@@ -29,7 +29,9 @@ class Wikimedia:
         )
         # Wikimedia asks for at most 3 requests at once.
         self._api = asyncio.Semaphore(3)
-        self._risk = asyncio.Semaphore(3)
+        # The scoring service has its own limit: 15 a second for anonymous clients.
+        # Each score takes about 0.7 seconds, so 8 at once stays below it.
+        self._risk = asyncio.Semaphore(8)
 
     async def _request(self, limiter, method, url, **kwargs):
         """Send a request, backing off when told to. Raises httpx.HTTPError on failure."""
