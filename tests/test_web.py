@@ -1,10 +1,12 @@
 import itertools
+import os
 
 import pytest
 from conftest import make_row
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from backend import web
 from backend.db import edits
 from backend.filters import Filters
 from backend.web import create_app
@@ -56,3 +58,20 @@ def check(engine, filters):
         rows = [dict(r) for r in conn.execute(select(edits)).mappings()]
         found = set(conn.execute(select(edits.c.rev_id).where(*filters.sql())).scalars())
     assert found and found == {r["rev_id"] for r in rows if filters.matches(r)}
+
+
+def test_browsers_never_keep_an_old_page(engine, tmp_path, monkeypatch):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("new page")
+    (tmp_path / "assets" / "index-abc.js").write_text("1")
+    for file in (tmp_path / "index.html", tmp_path / "assets" / "index-abc.js"):
+        os.utime(file, (315532801, 315532801))  # 1980, as on Toolforge
+    monkeypatch.setattr(web, "DIST", tmp_path)
+    client = TestClient(create_app(engine))
+    for path in ("/", "/index.html", "/?view=all"):
+        response = client.get(path, headers={"If-Modified-Since": "Tue, 01 Jan 1980 00:00:01 GMT"})
+        assert (response.status_code, response.text) == (200, "new page")
+        assert response.headers["cache-control"] == "no-store"
+        assert "content-security-policy" in response.headers
+    assert "immutable" in client.get("/assets/index-abc.js").headers["cache-control"]
+    assert "cache-control" not in client.get("/assets/missing.js").headers

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import case, func, select
 
@@ -108,6 +108,9 @@ def create_app(engine=None):
         response = await call_next(request)
         if not request.url.path.startswith("/docs"):
             response.headers.update(SECURITY_HEADERS)
+        if request.url.path.startswith("/assets/") and response.status_code == 200:
+            # These names change whenever their content does, so they never go stale.
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
 
     FilterParams = Annotated[Filters, Depends()]
@@ -198,6 +201,15 @@ def create_app(engine=None):
         )
 
     if DIST.is_dir():
+        # Toolforge builds date every file 1 January 1980. Served as a plain file, the
+        # page would look decades old and unchanged, and browsers would keep an old copy.
+        page = (DIST / "index.html").read_text(encoding="utf-8")
+
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
+        def index():
+            return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
         app.mount("/", StaticFiles(directory=DIST, html=True))
     return app
 
