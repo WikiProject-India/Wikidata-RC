@@ -57,7 +57,7 @@
         eventSource.onmessage = event => {
             try {
                 const data = JSON.parse(event.data);
-                if (data.database === 'wikidatawiki' && data.rev_content_model !== 'wikibase-lexem') {
+                if (data.database === 'wikidatawiki' && data.rev_content_model !== 'wikibase-lexeme') {
                     const qid = data.meta.uri.split('/').pop();
                     const newRevId = data.rev_id;
                     const oldRevId = data.rev_parent_id;
@@ -84,11 +84,15 @@
             }
         };
 
+        // EventSource reconnects by itself, so only log here.
         eventSource.onerror = error => {
-            console.error("EventSource error:", error);
-            eventSource.close();
-            eventSource = new EventSource(eventSourceUrl);
+            console.error("EventSource error, reconnecting:", error);
         };
+
+        // Labels and titles can be edited by anyone: never insert them as HTML.
+        function escapeHtml(text) {
+            return String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+        }
 
         function getColor(probability) {
             for (let i = 0; i < ORES_COLOR_STEPS.length; i++) {
@@ -104,13 +108,16 @@
             if (!entity || !entity.claims || !entity.claims.P625) {
                 return;
             }
-            const coordinates = entity.claims.P625[0].mainsnak.datavalue.value;
+            const coordinates = entity.claims.P625[0].mainsnak.datavalue?.value;
+            if (!coordinates) {
+                return; // coordinates set to "unknown value" or "no value"
+            }
             const lat = coordinates.latitude;
             const lng = coordinates.longitude;
             const label = entity.labels?.en?.value || "No label";
 
             let circleColor = 'blue';
-            let popupContent = `<a href="https://www.wikidata.org/wiki/${qid}" target="_blank" rel="noopener noreferrer">${qid}</a> (${label})<br>`;
+            let popupContent = `<a href="https://www.wikidata.org/wiki/${qid}" target="_blank" rel="noopener noreferrer">${qid}</a> (${escapeHtml(label)})<br>`;
             const sitelinks = entity.sitelinks || {};
             const sitelinkCount = Object.keys(sitelinks).length;
             const sitelinksHtml = Object.values(sitelinks)
@@ -118,7 +125,7 @@
                 .map(link => {
                     const site = link.site.replace('wiki', '');
                     const domain = site === 'commons' ? 'wikimedia' : (site === 'wikivoyage' ? 'wikivoyage' : 'wikipedia');
-                    return `<a href="https://${site}.${domain}.org/wiki/${encodeURIComponent(link.title)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${site}</a>`;
+                    return `<a href="https://${site}.${domain}.org/wiki/${encodeURIComponent(link.title)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${escapeHtml(site)}</a>`;
                 })
                 .join(', ');
             popupContent += `<b>Sitelinks:</b> ${sitelinkCount} (${sitelinksHtml})<br>`;
