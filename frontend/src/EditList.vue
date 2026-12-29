@@ -13,7 +13,13 @@
 					:aria-pressed="edit.rev_id === selectedId" @click="$emit('select', edit)">
 					<risk-mark :risk="edit.risk" />
 					<span class="edit__main">
-						<span class="edit__title"><bdi>{{ edit.label || edit.item }}</bdi></span>
+						<span class="edit__title">
+							<bdi>{{ edit.label || edit.item }}</bdi>
+							<svg v-if="edit.lat !== null" class="edit__pin" viewBox="0 0 16 16" role="img" aria-label="On the map">
+								<title>On the map</title>
+								<path d="M8 1a5 5 0 0 0-5 5c0 3.7 5 9 5 9s5-5.3 5-9a5 5 0 0 0-5-5zm0 7a2 2 0 1 1 0-4 2 2 0 0 1 0 4z" />
+							</svg>
+						</span>
 						<span class="edit__what">
 							{{ actionLabel(edit.action) }}
 							<template v-if="summaryLanguage(edit.comment)">({{ summaryLanguage(edit.comment) }})</template>

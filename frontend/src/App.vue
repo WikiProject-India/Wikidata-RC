@@ -14,7 +14,7 @@
 		<edit-list
 			:edits="edits" :waiting-count="waitingCount" :selected-id="selected?.rev_id"
 			:clock="clock" :loading="loading" :more="more"
-			@select="selected = $event" @more="loadMore" @show-new="showWaiting" @hold="hold = $event" />
+			@select="selectFromList" @more="loadMore" @show-new="showWaiting" @hold="hold = $event" />
 		<edit-map :edits="located" :selected="selected" @select="selected = $event" />
 		<edit-detail :edit="selected" @close="selected = null" @filter-user="showUser" />
 	</main>
@@ -22,7 +22,7 @@
 
 <script setup>
 import { CdxButton, CdxMessage, CdxToggleButton } from '@wikimedia/codex';
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import EditDetail from './EditDetail.vue';
 import EditList from './EditList.vue';
 import EditMap from './EditMap.vue';
@@ -36,6 +36,15 @@ const {
 } = useEdits();
 
 watch(paused, (now) => { if (!now) showWaiting(); });
+
+async function selectFromList(edit) {
+	selected.value = edit;
+	// On narrow screens the map and details are above the list, so bring them into view.
+	if (matchMedia('(max-width: 900px)').matches) {
+		await nextTick();
+		document.querySelector('.main').scrollIntoView();
+	}
+}
 
 function showUser(user) {
 	Object.assign(filters, DEFAULTS, { view: 'all', user, bots: true });

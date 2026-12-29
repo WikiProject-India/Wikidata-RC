@@ -1,6 +1,9 @@
 <template>
 	<section class="map" aria-label="Map of edits">
 		<div ref="element" class="map__canvas"></div>
+		<p v-if="selected && selected.lat === null" class="map__note" role="status">
+			<bdi>{{ selected.label || selected.item }}</bdi> has no location on Wikidata, so it can’t be shown on the map.
+		</p>
 		<ul class="map__legend" aria-label="Chance of being reverted">
 			<li><risk-mark :risk="0.9" /> High</li>
 			<li><risk-mark :risk="0.6" /> Medium</li>
@@ -27,6 +30,10 @@ const element = ref(null);
 const markers = new Map(); // rev_id -> { marker, look }
 let map;
 let resize;
+let clickedMarker = false;
+
+// Close enough to recognise the place, while still showing the region around it.
+const PLACE_ZOOM = 6;
 
 function icon(edit, isSelected) {
 	const level = riskLevel(edit.risk);
@@ -58,7 +65,10 @@ function draw() {
 		const name = edit.label || edit.item;
 		const marker = L.marker([edit.lat, edit.lon], {
 			icon: icon(edit, isSelected), title: name, alt: name, zIndexOffset: isSelected ? 1000 : 0,
-		}).addTo(map).on('click', () => emit('select', edit));
+		}).addTo(map).on('click', () => {
+			clickedMarker = true;
+			emit('select', edit);
+		});
 		markers.set(id, { marker, look });
 	}
 }
@@ -78,10 +88,21 @@ onMounted(() => {
 onBeforeUnmount(() => { resize?.disconnect(); map?.remove(); });
 
 watch(() => [props.edits, props.selected], draw);
-watch(() => props.selected?.rev_id, () => {
+
+/** Go to the selected edit, unless it was picked on the map and is already in view. */
+function showSelected() {
 	const edit = props.selected;
-	if (edit?.lat != null && !map.getBounds().contains([edit.lat, edit.lon])) {
-		map.panTo([edit.lat, edit.lon]);
-	}
-});
+	const fromMap = clickedMarker;
+	clickedMarker = false;
+	if (edit?.lat == null) return;
+	// Opening the details panel makes the map narrower; measure it before centring.
+	map.invalidateSize({ pan: false });
+	const place = [edit.lat, edit.lon];
+	if (fromMap && map.getBounds().contains(place)) return;
+	const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+	map.flyTo(place, Math.max(map.getZoom(), PLACE_ZOOM), { animate: !calm, duration: 0.8 });
+}
+
+// Also runs when a location arrives later for the edit that is already open.
+watch(() => [props.selected?.rev_id, props.selected?.lat], showSelected, { flush: 'post' });
 </script>
