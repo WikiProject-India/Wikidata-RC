@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
-import { cleanId, DEFAULTS, fromAddress, toAddress, toApi } from '../src/filters.js';
-import { links, riskLevel, sizeText, summaryLanguage, summaryText, timeAgo } from '../src/format.js';
-import { combine, updateInPlace } from '../src/lists.js';
+import { cleanId, cleanLanguage, DEFAULTS, fromAddress, toAddress, toApi } from '../src/filters.js';
+import { batchLink, flagText, links, riskLevel, sizeText, summaryLanguage, summaryText, timeAgo } from '../src/format.js';
+import { combine, groupEdits, updateInPlace } from '../src/lists.js';
 
 test('summaries lose wiki markup', () => {
 	expect(summaryText('/* wbsetclaim-create:2||1 */ [[Property:P2541]]: [[Q824]], note')).toBe('P2541: Q824, note');
@@ -45,4 +45,28 @@ test('lists update in place and stay sorted without repeats', () => {
 	expect(list[1].risk).toBe(1);
 	expect(combine(2, [{ rev_id: 1 }, { rev_id: 3 }], [{ rev_id: 2 }, { rev_id: 3, a: 1 }]))
 		.toEqual([{ rev_id: 3, a: 1 }, { rev_id: 2 }]);
+});
+
+test('batches, and edits by one user on one item, are grouped under the newest', () => {
+	const edit = (rev_id, more) => ({ rev_id, item: 'Q1', user: 'A', tool: null, batch: null, risk: null, flags: [], ...more });
+	const edits = [
+		edit(6, { batch: '7', tool: 'OR', item: 'Q9' }), edit(5), edit(4, { user: 'B' }),
+		edit(3, { risk: 0.9, flags: ['moved'] }), edit(2, { batch: '7', tool: 'OR' }), edit(1, { batch: '7', tool: 'qs' }),
+	];
+	expect(groupEdits(edits).map((g) => g.edits.map((e) => e.rev_id))).toEqual([[6, 2], [5, 3], [4], [1]]);
+	expect(groupEdits(edits)[1]).toMatchObject({ risk: 0.9, flagged: 1 });
+	expect(groupEdits(edits, false)).toHaveLength(6);
+});
+
+test('new filters are checked before being sent', () => {
+	expect([' HI ', 'pt-br', 'hindi!', '%'].map(cleanLanguage)).toEqual(['hi', 'pt-br', '', '']);
+	const sent = toApi({ ...DEFAULTS, view: 'all', country: 'Q668', flag: 'any', language: 'x', ungrouped: true });
+	expect(sent.toString()).toBe('country=Q668&flag=any');
+});
+
+test('batch pages and flags', () => {
+	expect(batchLink('x [[:toollabs:quickstatements/#/batch/1|batch #1]]')).toBe('https://iw.toolforge.org/quickstatements/#/batch/1');
+	expect(batchLink('x [[:toollabs:editgroups/b/CB/16a|details]]')).toBe('https://iw.toolforge.org/editgroups/b/CB/16a');
+	expect(batchLink('#temporary_batch_1')).toBe('');
+	expect(flagText('moved', { moved_km: 812 })).toBe('Moved 812 km');
 });

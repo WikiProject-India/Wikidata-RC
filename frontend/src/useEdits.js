@@ -4,7 +4,7 @@ import { combine, updateInPlace } from './lists.js';
 
 const LIST_LIMIT = 300;
 const MAP_LIMIT = 300;
-const PAGE = 50;
+const PAGE = 100;
 
 async function getJson(url) {
 	const response = await fetch(url);
@@ -27,6 +27,7 @@ export function useEdits() {
 	let source = null;
 	let run = 0; // raised when filters change, so late answers to old filters are ignored
 	let timer = null;
+	let running = '';
 
 	function add(incoming) {
 		located.value = combine(MAP_LIMIT, located.value, incoming.filter((e) => e.lat !== null));
@@ -91,6 +92,7 @@ export function useEdits() {
 	function start() {
 		const thisRun = ++run;
 		const params = toApi(filters);
+		running = params.toString();
 		source?.close();
 		edits.value = [];
 		waiting.value = [];
@@ -134,7 +136,8 @@ export function useEdits() {
 		const query = toAddress(filters);
 		history.replaceState(null, '', query ? `?${query}` : location.pathname);
 		clearTimeout(timer);
-		timer = setTimeout(start, 300); // wait for typing to finish
+		// Wait for typing to finish, and only reload if different edits are wanted.
+		timer = setTimeout(() => { if (toApi(filters).toString() !== running) start(); }, 300);
 	});
 	start();
 	onBeforeUnmount(() => { source?.close(); clearTimeout(timer); });

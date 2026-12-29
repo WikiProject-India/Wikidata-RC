@@ -50,6 +50,9 @@ class Wikimedia:
             return response
 
     async def _query(self, **params):
+        return (await self._post(**params))["query"]
+
+    async def _post(self, **params):
         # POST keeps long title lists out of the URL.
         response = await self._request(
             self._api, "POST", API,
@@ -58,13 +61,13 @@ class Wikimedia:
         body = response.json()
         if "error" in body:
             raise httpx.HTTPError(f"API error: {body['error'].get('code')}")
-        return body["query"]
+        return body
 
-    async def _gather(self, function, values):
+    async def _gather(self, function, values, size=BATCH):
         """Run a batched lookup, leaving out any batch that failed."""
         found = {}
         results = await asyncio.gather(
-            *(function(c) for c in chunks(values)), return_exceptions=True
+            *(function(c) for c in chunks(values, size)), return_exceptions=True
         )
         for result in results:
             if isinstance(result, (httpx.HTTPError, ValueError, KeyError)):
@@ -98,6 +101,27 @@ class Wikimedia:
                 }
             return out
         return await self._gather(lookup, ids)
+
+    async def contents(self, rev_ids):
+        """{rev id: item content, or None if that version was deleted}"""
+        async def lookup(batch):
+            out, more = {}, {}
+            while True:
+                body = await self._post(
+                    prop="revisions", rvprop="ids|content", rvslots="main",
+                    revids="|".join(map(str, batch)), **more,
+                )
+                query = body["query"]
+                for rev_id in query.get("badrevids", {}):
+                    out[int(rev_id)] = None
+                for page in query.get("pages", []):
+                    for revision in page.get("revisions", []):
+                        content = revision.get("slots", {}).get("main", {}).get("content")
+                        out[revision["revid"]] = json.loads(content) if content else None
+                # Very large items are spread over several answers.
+                if not (more := body.get("continue")):
+                    return out
+        return await self._gather(lookup, rev_ids, size=20)
 
     async def users(self, names):
         """{user: {user_edits, user_since}}"""

@@ -43,7 +43,7 @@ Wikimedia recentchange stream
 
 1. **Stream:** item, user, comment, size change, bot flag, patrolled flag. Discard canary events, and save the last event ID so that restarts resume without gaps.
 2. **Batched lookups, 50 at a time:** coordinates and labels for all items; edit count, registration date and groups for users, cached.
-3. **Country:** read from the item's own `P17` statement, for items with coordinates only. No border polygons are used, so the tool never takes a position on disputed areas.
+3. **Country:** read from the item's own statements (`P17`, else `P27`, else `P495`), for unpatrolled edits and items with coordinates. No border polygons are used, so the tool never takes a position on disputed areas.
 4. **Risk score:** unpatrolled edits first, then edits to items with coordinates.
 5. **Diff:** fetched only when someone opens an edit.
 
@@ -89,6 +89,11 @@ Filters work on every screen: risk, patrol status, user type, bot, edit type, pr
 | Burst from a new account | More than 20 edits in 10 minutes |
 
 These thresholds are guesses. Tune them against edits that were really reverted.
+
+As built in phase 2:
+- An experienced editor's own reverts are not flagged for what they put back, and undoing your own edit does not count towards an edit war.
+- A sitelink that goes because its article was deleted is not flagged.
+- Of 1,000 unpatrolled edits from the night of 26 to 27 December 2026, 4 were flagged and 1 had been reverted, which is too few to tune with. Repeat this after a few weeks of data.
 
 ## Login and actions
 

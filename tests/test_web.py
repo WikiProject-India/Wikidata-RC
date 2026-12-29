@@ -1,5 +1,6 @@
 import itertools
 import os
+from dataclasses import fields
 
 import pytest
 from conftest import make_row
@@ -45,12 +46,59 @@ def test_live_filter_agrees_with_database_filter(store, engine):
         for n, (kind, patrolled, risk, lat, tool) in enumerate(options, 1)
     ], [], None)
     for filters in (
-        Filters(min_risk=None, user=None, item=None, property=None, **chosen) for chosen in (
+        make_filters(**chosen) for chosen in (
             {}, {"patrolled": False}, {"bots": True}, {"user_kind": "bot"}, {"located": True},
             {"hide_reverted": True}, {"hide_tools": True})
     ):
         check(engine, filters)
-    check(engine, Filters(min_risk=0.5, user="Alice", item="Q1", property=None))
+    check(engine, make_filters(min_risk=0.5, user="Alice", item="Q1"))
+
+
+def make_filters(**chosen):
+    """Filters as the website makes them, with defaults filled in."""
+    return Filters(**{f.name: getattr(f.default, "default", f.default) for f in fields(Filters)} | chosen)
+
+
+SAMPLES = [
+    ("/* wbsetlabel-set:1|hi */ x", {"countries": " Q668 ", "flags": " blanked "}),
+    ("/* wbsetlabel-add:1|en */ x", {"countries": " Q6680 "}),
+    ("/* wbeditentity-update-languages-short:0||en, hi */ x", {"batch": "7", "tool": "OR"}),
+    ("/* wbsetclaim-update:2||1 */ x", {"countries": " Q30 Q668 ", "flags": " moved sitelink-removed ", "patrolled": False}),
+    ("/* undo:0||1|A */", {"flags": " coordinates-removed "}),
+    ("/* wbsetsitelink-add:1|hiwiki */ x", {}),
+]
+
+
+@pytest.mark.parametrize("chosen, expected", [
+    ({"country": "Q668"}, {1, 4}),
+    ({"country": "Q668", "patrolled": False}, {4}),
+    ({"language": "hi"}, {1, 3}),
+    ({"language": "en", "patrolled": True}, {2, 3}),
+    ({"flag": "any"}, {1, 4, 5}),
+    ({"flag": "moved"}, {4}),
+    ({"flag": "sitelink-removed", "country": "Q30"}, {4}),
+    ({"type": "terms"}, {1, 2, 3}),
+    ({"type": "statements"}, {4}),
+    ({"type": "reverts"}, {5}),
+    ({"type": "sitelinks"}, {6}),
+    ({"batch": "7", "tool": "OR"}, {3}),
+])
+def test_new_filters_agree_everywhere(store, engine, client, chosen, expected):
+    store.save([make_row(n, comment, **more) for n, (comment, more) in enumerate(SAMPLES, 1)], [], None)
+    check(engine, make_filters(**chosen))
+    found = client.get("/api/edits", params=chosen).json()["edits"]
+    assert [e["rev_id"] for e in found] == sorted(expected, reverse=True)
+    paged = client.get("/api/edits", params={**chosen, "before": max(expected)}).json()["edits"]
+    assert {e["rev_id"] for e in paged} == expected - {max(expected)}
+
+
+def test_lists_and_countries(store, client):
+    store.save([make_row(n, comment, **more) for n, (comment, more) in enumerate(SAMPLES, 1)], [], None)
+    edit = client.get("/api/edits/4").json()
+    assert (edit["countries"], edit["flags"], edit["languages"]) == (["Q30", "Q668"], ["moved", "sitelink-removed"], [])
+    assert client.get("/api/countries").json() == {"countries": ["Q668", "Q30", "Q6680"]}
+    for bad in ("country=India", "flag=x", "language=%25", "type=x"):
+        assert client.get(f"/api/edits?{bad}").status_code == 422
 
 
 def check(engine, filters):
