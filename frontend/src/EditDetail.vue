@@ -20,6 +20,12 @@
 				<span v-if="edit.reverted" class="tag tag--reverted">Already reverted</span>
 			</p>
 
+			<ul v-if="edit.flags.length" class="detail__flags" aria-label="Flags">
+				<li v-for="flag in edit.flags" :key="flag">
+					<span class="tag tag--flag">{{ flagText(flag, edit) }}</span> {{ FLAGS[flag]?.help }}
+				</li>
+			</ul>
+
 			<dl class="facts">
 				<dt>Risk</dt>
 				<dd>
@@ -30,6 +36,17 @@
 				<dd>{{ actionLabel(edit.action) }} <bdi>{{ summaryText(edit.comment) }}</bdi></dd>
 				<dt>Time</dt>
 				<dd>{{ new Date(edit.ts).toLocaleString() }}</dd>
+				<template v-if="edit.countries.length">
+					<dt>Country</dt>
+					<dd><bdi>{{ edit.countries.map(countryName).join(', ') }}</bdi></dd>
+				</template>
+				<template v-if="edit.tool">
+					<dt>Tool</dt>
+					<dd>
+						<a v-if="batchLink(edit.comment)" :href="batchLink(edit.comment)" target="_blank" rel="noopener">{{ toolText }}</a>
+						<template v-else>{{ toolText }}</template>
+					</dd>
+				</template>
 				<dt>User</dt>
 				<dd>
 					<bdi><strong>{{ edit.user }}</strong></bdi><br>
@@ -39,6 +56,7 @@
 
 			<nav class="detail__links" aria-label="Links for this edit">
 				<cdx-button type="button" @click="$emit('filter-user', edit.user)">All edits by this user</cdx-button>
+				<cdx-button v-if="edit.batch" type="button" @click="$emit('filter-batch', edit)">All edits in this batch</cdx-button>
 				<a :href="links.diff(edit)" target="_blank" rel="noopener">Open on Wikidata</a>
 				<a :href="links.history(edit)" target="_blank" rel="noopener">Item history</a>
 				<a :href="links.contributions(edit)" target="_blank" rel="noopener">Contributions</a>
@@ -60,13 +78,19 @@
 
 <script setup>
 import { CdxButton } from '@wikimedia/codex';
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import RiskMark from './RiskMark.vue';
 import { fetchDiff } from './diff.js';
-import { RISK_LABELS, USER_LABELS, actionLabel, links, riskLevel, summaryText } from './format.js';
+import {
+	FLAGS, RISK_LABELS, USER_LABELS, actionLabel, batchLink, flagText, links, riskLevel, summaryText,
+} from './format.js';
+import { countryName, loadNames } from './useCountries.js';
 
 const props = defineProps({ edit: { type: Object, default: null } });
-defineEmits(['close', 'filter-user']);
+defineEmits(['close', 'filter-user', 'filter-batch']);
+
+const toolText = computed(() => props.edit.tool + (props.edit.batch ? `, batch ${props.edit.batch}` : ''));
+watch(() => props.edit?.countries, (ids) => ids && loadNames(ids), { immediate: true });
 
 const target = ref(null);
 const state = ref('');

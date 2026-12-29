@@ -6,8 +6,9 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, delete, func, insert, or_, select, update
 
-from .db import edits, hourly, state
-from .parse import find_revert
+from . import flags
+from .db import edits, hourly, state, tags
+from .parse import find_reverted_user, find_revert
 
 HIGH_RISK = 0.8
 
@@ -47,7 +48,9 @@ class Store:
                 ).scalars())
                 rows = list({r["rev_id"]: r for r in rows if r["rev_id"] not in seen}.values())
             if rows:
+                self._add_history_flags(conn, rows)
                 conn.execute(insert(edits), [{**r, "version": self._next_version()} for r in rows])
+                self._save_tags(conn, rows)
                 self._count(conn, rows)
                 for row in rows:
                     self._mark_reverted(conn, row)
@@ -58,6 +61,61 @@ class Store:
                 self._set_state(conn, "last_event_id", last_event_id)
             self._set_state(conn, "last_saved", now().isoformat())
         return len(rows)
+
+    def _add_history_flags(self, conn, rows):
+        """Flag edit wars and bursts, which depend on other recent edits."""
+        war, burst = timedelta(hours=flags.WAR_HOURS), timedelta(minutes=flags.BURST_MINUTES)
+        first = min(r["ts"] for r in rows)
+        fields = [edits.c[n] for n in ("rev_id", "item", "user", "ts", "action", "comment")]
+        watched = {r["user"] for r in rows if r["user_kind"] in ("temp", "new")}
+
+        def recent(where, period):
+            """Stored edits and the ones being saved, each once."""
+            stored = conn.execute(select(*fields).where(where, edits.c.ts > first - period)).mappings()
+            return {r["rev_id"]: r for r in [*stored, *rows]}.values()
+
+        reverts, activity = defaultdict(list), defaultdict(list)
+        for r in recent(and_(edits.c.item.in_({r["item"] for r in rows}),
+                             edits.c.action.in_(flags.REVERTS)), war):
+            # Undoing your own edit is tidying up, not a war.
+            if r["action"] in flags.REVERTS and find_reverted_user(r["comment"]) != r["user"]:
+                reverts[r["item"]].append(r)
+        if watched:
+            for r in recent(edits.c.user.in_(watched), burst):
+                activity[r["user"]].append(r)
+
+        def count(others, row, period):
+            return sum(o["rev_id"] <= row["rev_id"] and o["ts"] > row["ts"] - period for o in others)
+
+        for row in rows:
+            found = [f for f in flags.split(row["flags"]) if f not in (flags.EDIT_WAR, flags.BURST)]
+            if count(reverts[row["item"]], row, war) >= flags.WAR_REVERTS:
+                found.append(flags.EDIT_WAR)
+            if row["user"] in watched and count(activity[row["user"]], row, burst) > flags.BURST_EDITS:
+                found.append(flags.BURST)
+            row["flags"] = flags.join(found)
+
+    def _save_tags(self, conn, rows):
+        found = [
+            {"tag": tag, "rev_id": row["rev_id"]} for row in rows for tag in dict.fromkeys([
+                *flags.split(row["countries"]),
+                *(f"lang:{code}" for code in flags.split(row["languages"])),
+                *(f"flag:{flag}" for flag in flags.split(row["flags"])),
+                *(["flag:any"] if row["flags"] else []),
+            ])
+        ]
+        if found:
+            conn.execute(insert(tags), found)
+
+    def refill_queue_once(self, name):
+        """After an upgrade, look up new details for edits still waiting to be patrolled."""
+        with self.engine.begin() as conn:
+            if conn.execute(select(state.c.name).where(state.c.name == name)).first():
+                return 0
+            self._set_state(conn, name, now().isoformat())
+            return conn.execute(update(edits).where(
+                edits.c.patrolled.is_(False), edits.c.ts > now() - timedelta(hours=24),
+            ).values(complete=False)).rowcount
 
     def _change(self, conn, where, **values):
         conn.execute(update(edits).where(where).values(version=self._next_version(), **values))
@@ -129,8 +187,11 @@ class Store:
 
     def update_details(self, rows):
         fields = ("label", "description", "lat", "lon", "risk", "user_kind",
-                  "user_edits", "user_since", "complete")
+                  "user_edits", "user_since", "complete", "countries", "flags", "moved_km")
         with self.engine.begin() as conn:
+            self._add_history_flags(conn, rows)
+            conn.execute(delete(tags).where(tags.c.rev_id.in_([r["rev_id"] for r in rows])))
+            self._save_tags(conn, rows)
             unlocated = set(conn.execute(select(edits.c.rev_id).where(
                 edits.c.rev_id.in_([r["rev_id"] for r in rows]), edits.c.lat.is_(None)
             )).scalars())
@@ -159,6 +220,7 @@ class Store:
                     ids = conn.execute(select(edits.c.rev_id).where(where).limit(1000)).scalars().all()
                     if not ids:
                         break
+                    conn.execute(delete(tags).where(tags.c.rev_id.in_(ids)))
                     conn.execute(delete(edits).where(edits.c.rev_id.in_(ids)))
                     deleted += len(ids)
         return deleted

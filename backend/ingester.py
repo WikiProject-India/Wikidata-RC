@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import httpx
 
-from . import config
+from . import config, flags
 from .db import make_engine
 from .parse import parse_event, user_kind
 from .store import Store, now
@@ -26,6 +26,8 @@ REPAIR_ROWS = 200
 REPAIR_ATTEMPTS = 20
 # When further behind than this, save edits at once and look up details later.
 BEHIND = timedelta(minutes=5)
+# One stalled request must not hold up new edits. Missing details are filled in later.
+DETAILS_SECONDS = 6
 
 
 def too_old(event_id):
@@ -43,6 +45,7 @@ class Ingester:
         self.wm = wikimedia
         self.queue = asyncio.Queue(maxsize=5000)
         self._users = OrderedDict()
+        self._countries = OrderedDict()  # item -> stored text, for busy items on the map
         self._attempts = Counter()
 
     async def read_stream(self):
@@ -88,7 +91,11 @@ class Ingester:
             known = await asyncio.to_thread(self.store.known, [r["rev_id"] for r in rows])
             rows = [r for r in rows if r["rev_id"] not in known]
             if rows and now() - rows[-1]["ts"] < BEHIND:
-                await self.add_details(rows)
+                try:
+                    async with asyncio.timeout(DETAILS_SECONDS):
+                        await self.add_details(rows)
+                except TimeoutError:
+                    log.info("Lookups are slow, saving %s edits without all details", len(rows))
             for row in rows:
                 # Wikidata indexes new items and coordinates a little later, so look again.
                 if row["is_new_item"] or row["property"] == "P625":
@@ -123,14 +130,54 @@ class Ingester:
             if r["risk"] is None
             and (not r["patrolled"] or (r["lat"] is not None and r["user_kind"] != "bot"))
         }
-        risks = await self.wm.risks(to_score)
+        # Side by side, as each takes about a second and new edits are waiting.
+        contents_known, risks = await asyncio.gather(self.add_flags(rows), self.wm.risks(to_score))
         for row in rows:
             row["risk"] = risks.get(row["rev_id"], row["risk"])
             row["complete"] = (
                 row["item"] in items
                 and (row["user_kind"] == "bot" or row["user"] in users)
                 and (row["rev_id"] not in to_score or row["rev_id"] in risks)
+                and row["rev_id"] in contents_known
             )
+
+    async def add_flags(self, rows):
+        """Add countries, and flags from comparing versions. Returns the rev ids that worked."""
+        needed, compared = {}, set()
+        for row in rows:
+            row["flags"], row["moved_km"] = None, None
+            wanted = set()
+            if row["user_kind"] != "bot":
+                if (not row["patrolled"] or row["property"] == "P625"
+                        or (row["action"].startswith("wbset") and row["action"].endswith("-remove"))):
+                    compared.add(row["rev_id"])
+                    wanted = {row["rev_id"], row["old_rev_id"]} - {None, 0}
+                elif row["lat"] is not None and row["item"] not in self._countries:
+                    wanted = {row["rev_id"]}
+            needed[row["rev_id"]] = wanted
+        contents = await self.wm.contents(set().union(*needed.values()))
+        worked = set()
+        for row in rows:
+            rev_id = row["rev_id"]
+            if not needed[rev_id] <= contents.keys():
+                continue
+            worked.add(rev_id)
+            new = contents.get(rev_id)
+            if new:
+                self._countries[row["item"]] = flags.join(flags.countries(new))
+                self._countries.move_to_end(row["item"])
+            if row["user_kind"] != "bot":
+                row["countries"] = self._countries.get(row["item"], row["countries"])
+            if rev_id in compared:
+                found, row["moved_km"], place = flags.compare(
+                    contents.get(row["old_rev_id"]), new, row["action"],
+                    trusted=row["user_kind"] == "registered")
+                row["flags"] = flags.join(found)
+                if place and row["lat"] is None:
+                    row["lat"], row["lon"] = place  # where it was, so it still shows on the map
+        while len(self._countries) > 20000:
+            self._countries.popitem(last=False)
+        return worked
 
     async def repair(self):
         while True:
@@ -174,7 +221,10 @@ def main():
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     async def start():
-        await Ingester(Store(make_engine()), Wikimedia()).run()
+        store = Store(make_engine(build_indexes=True))
+        if count := store.refill_queue_once("phase2_details"):
+            log.info("Looking up flags and countries for %s waiting edits", count)
+        await Ingester(store, Wikimedia()).run()
     asyncio.run(start())
 
 

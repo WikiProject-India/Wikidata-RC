@@ -14,7 +14,8 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import case, func, select
 
-from .db import edits, make_engine, state
+from . import flags
+from .db import edits, make_engine, state, tags
 from .filters import Filters
 from .store import now
 
@@ -23,6 +24,7 @@ log = logging.getLogger("web")
 DIST = Path(__file__).resolve().parent.parent / "dist"
 POLL_SECONDS = 2
 STATUS_SECONDS = 15
+COUNTRIES_SECONDS = 600
 POLL_ROWS = 1000
 MAX_LISTENERS = 500
 
@@ -44,6 +46,8 @@ def public(row):
     for name in ("ts", "user_since"):
         if isinstance(out[name], datetime):
             out[name] = out[name].isoformat() + "Z"
+    for name in ("countries", "languages", "flags"):
+        out[name] = flags.split(out[name])
     return out
 
 
@@ -94,6 +98,7 @@ def create_app(engine=None):
     engine = engine or make_engine()
     broadcaster = Broadcaster(engine)
     cached = {}
+    countries_cache = {}
 
     @asynccontextmanager
     async def lifespan(_):
@@ -122,11 +127,19 @@ def create_app(engine=None):
         limit: int = Query(50, ge=1, le=200),
     ):
         """Newest edits first. Pass the last rev_id as `before` to get the next page."""
-        query = select(edits).where(*filters.sql())
+        query, rev_id = select(edits).where(*filters.sql()), edits.c.rev_id
+        if tag := filters.tag():
+            # Walk the tag's edits, newest first, instead of the whole table. MariaDB is
+            # told to keep this order, as it may otherwise collect every match and sort.
+            rev_id = tags.c.rev_id
+            query = (
+                query.select_from(tags.join(edits, edits.c.rev_id == rev_id))
+                .where(tags.c.tag == tag).prefix_with("STRAIGHT_JOIN", dialect="mysql")
+            )
         if before:
-            query = query.where(edits.c.rev_id < before)
+            query = query.where(rev_id < before)
         with engine.connect() as conn:
-            rows = conn.execute(query.order_by(edits.c.rev_id.desc()).limit(limit)).mappings()
+            rows = conn.execute(query.order_by(rev_id.desc()).limit(limit)).mappings()
             return {"edits": [public(r) for r in rows]}
 
     @app.get("/api/edits/{rev_id}")
@@ -136,6 +149,18 @@ def create_app(engine=None):
         if row is None:
             raise HTTPException(404, "This edit is not stored here.")
         return public(row)
+
+    @app.get("/api/countries")
+    def countries():
+        """Countries with the most stored edits. Names come from Wikidata, in the browser."""
+        if not countries_cache or time.monotonic() - countries_cache["at"] > COUNTRIES_SECONDS:
+            with engine.connect() as conn:
+                ids = conn.execute(
+                    select(tags.c.tag).where(tags.c.tag.between("Q", "Q~"))
+                    .group_by(tags.c.tag).order_by(func.count().desc(), tags.c.tag).limit(100)
+                ).scalars().all()
+            countries_cache.update(at=time.monotonic(), ids=ids)
+        return {"countries": countries_cache["ids"]}
 
     @app.get("/api/status")
     def status():

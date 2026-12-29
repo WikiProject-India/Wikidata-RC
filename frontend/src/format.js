@@ -76,6 +76,27 @@ export const RISK_LABELS = {
 	none: 'Not scored',
 };
 
+// Neutral wording: a flag says what happened, not that it was wrong.
+export const FLAGS = {
+	moved: { label: 'Coordinates moved', help: 'The location moved more than 50 km.' },
+	'coordinates-removed': { label: 'Coordinates removed', help: 'The item no longer has a location.' },
+	blanked: { label: 'Label or description removed', help: 'A label or description was removed with nothing in its place.' },
+	'sitelink-removed': { label: 'Sitelink removed', help: 'A link to a Wikipedia or another project was removed.' },
+	'edit-war': { label: 'Repeated reverts', help: 'This item had 3 or more reverts in 24 hours.' },
+	burst: { label: 'Many edits quickly', help: 'A new or temporary account made more than 20 edits in 10 minutes.' },
+};
+
+export function flagText(flag, edit) {
+	if (flag === 'moved' && edit.moved_km) return `Moved ${edit.moved_km.toLocaleString()} km`;
+	return FLAGS[flag]?.label || flag;
+}
+
+/** The batch's own page, linked in the edit summary, or ''. */
+export function batchLink(comment) {
+	const path = comment.match(/\[\[:?toollabs:([^|\]\s]+)/)?.[1];
+	return path ? `https://iw.toolforge.org/${path.split('/').map((part) => (part === '#' ? part : encodeURIComponent(part))).join('/')}` : '';
+}
+
 export const USER_LABELS = {
 	temp: 'Temporary account',
 	new: 'New user',

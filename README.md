@@ -9,8 +9,13 @@ See Wikidata edits as they happen, find the ones that need checking, and open th
 - **Unpatrolled queue:** lists edits nobody has checked yet, and removes them once someone does.
 - **Map:** shows edits to items that have coordinates. The map deliberately has no country boundaries.
 - **Risk score:** the chance that an edit will be reverted, from Wikimedia's `revertrisk-wikidata` model. It is a hint, not proof of vandalism.
+- **Flags:** coordinates moved more than 50 km or removed, labels or descriptions removed, sitelinks removed, repeated reverts, and many quick edits by a new account. A flag says what happened, not that it was wrong.
+- **Groups:** edits of one batch, or by one user on one item, are shown together.
 - **Details:** the diff, the editor's edit count and join date, and links to Wikidata.
-- **Filters:** risk, type of user, user name, item, property, location, tools, bots and reverted edits. Filters are kept in the page address, so you can share a view.
+- **Filters:** country, flags, risk, type of user, type of edit, language, user name, item, property, tool, batch, location, bots and reverted edits. Filters are kept in the page address, so you can share a view.
+- **Keyboard shortcuts:** press `?` to see them.
+
+Countries come only from the item's own statements: country, else citizenship, else country of origin. They are looked up for unpatrolled edits and for items on the map.
 
 The [plan](docs/plan.md) lists what comes next.
 
@@ -19,6 +24,7 @@ The [plan](docs/plan.md) lists what comes next.
 | Part | Job |
 |---|---|
 | `backend/ingester.py` | Reads the Wikimedia stream, looks up details in batches and saves edits |
+| `backend/flags.py` | Compares item versions to find flags and countries |
 | `backend/web.py` | Serves the site, the API (`/docs`) and live updates |
 | `frontend/` | The Vue site, using Wikimedia's Codex design system |
 
@@ -82,7 +88,7 @@ Tests: `pytest` and `npm test`.
    toolforge webservice buildservice start --mount=none
    ```
 
-To update later, repeat step 3, then run `toolforge jobs restart ingester` and `toolforge webservice buildservice restart`.
+To update later, repeat step 3, then run `toolforge jobs restart ingester` and `toolforge webservice buildservice restart`. The ingester upgrades the database by itself and keeps the data.
 
 If the site says edits are delayed, look at `toolforge jobs logs ingester`.
 

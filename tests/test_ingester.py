@@ -1,5 +1,8 @@
 import asyncio
+import json
 from datetime import timedelta
+
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -17,8 +20,21 @@ def fake(handler):
     return Wikimedia(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
 
 
+def content(lat):
+    place = {"latitude": lat, "longitude": 13.4, "globe": "http://www.wikidata.org/entity/Q2"}
+    return json.dumps({"labels": [], "claims": {
+        name: [{"rank": "normal", "mainsnak": {"snaktype": "value", "datavalue": {"value": value}}}]
+        for name, value in (("P625", place), ("P17", {"id": "Q183"}))}})
+
+
 def answer(request):
     body = request.content.decode()
+    if "prop=revisions" in body:
+        # Every even version is in one place and every odd one in another.
+        ids = [int(i) for i in parse_qs(body)["revids"][0].split("|")]
+        return httpx.Response(200, json={"query": {"pages": [{"revisions": [
+            {"revid": i, "slots": {"main": {"content": content(52.5 if i % 2 == 0 else 10)}}}
+            for i in ids]}]}})
     if "models" in str(request.url):
         return httpx.Response(200, json={"output": {"probabilities": {"true": 0.7}}})
     if "list=users" in body:
@@ -34,6 +50,35 @@ def test_details_are_added(store):
     asyncio.run(Ingester(store, fake(answer)).add_details([row]))
     assert (row["label"], row["lat"], row["risk"], row["user_kind"]) == ("Berlin", 52.5, 0.7, "new")
     assert row["complete"]
+
+
+def test_flags_and_countries_are_added(store):
+    waiting, patrolled, bot = (
+        make_row(rev, complete=False, patrolled=rev == 104, user_kind=kind)
+        for rev, kind in ((102, "registered"), (104, "registered"), (106, "bot")))
+    asyncio.run(Ingester(store, fake(answer)).add_details([waiting, patrolled, bot]))
+    assert (waiting["countries"], waiting["flags"]) == (" Q183 ", " moved ")
+    assert waiting["moved_km"] > 4000
+    # Patrolled edits get a country, but their versions are not compared.
+    assert (patrolled["countries"], patrolled["flags"]) == (" Q183 ", None)
+    assert all(r["complete"] for r in (waiting, patrolled, bot))
+
+
+def test_failed_content_lookups_are_repeated(store):
+    def broken(request):
+        return httpx.Response(500) if b"revisions" in request.content else answer(request)
+    row = make_row(patrolled=False, complete=False)
+    asyncio.run(Ingester(store, fake(broken)).add_details([row]))
+    assert row["label"] == "Berlin" and not row["complete"]
+
+
+def test_large_and_deleted_versions():
+    def paged(request):
+        more = b"rvcontinue" in request.content
+        page = {"revisions": [{"revid": 2 if more else 1, "slots": {"main": {"content": "{}"}}}]}
+        body = {"query": {"pages": [page], "badrevids": {"3": {"revid": 3, "missing": True}}}}
+        return httpx.Response(200, json=body if more else {**body, "continue": {"rvcontinue": "x"}})
+    assert asyncio.run(fake(paged).contents([1, 2, 3])) == {1: {}, 2: {}, 3: None}
 
 
 def test_failed_lookups_leave_the_edit_incomplete(store):
@@ -82,6 +127,28 @@ def test_old_edits_are_saved_without_waiting_for_details(store, engine, age, loo
     with engine.connect() as conn:
         label, complete = conn.execute(select(edits.c.label, edits.c.complete)).one()
     assert (label == "Berlin", complete) == (looked_up, looked_up)
+
+
+def test_a_stalled_request_does_not_hold_up_edits(store, engine, monkeypatch):
+    async def stall(request):
+        if "models" in str(request.url):
+            await asyncio.sleep(60)
+        return answer(request)
+
+    async def run():
+        worker = Ingester(store, fake(stall))
+        worker.queue.put_nowait(("id", "edit", make_row(2, ts=now(), patrolled=False, complete=False)))
+        task = asyncio.create_task(worker.process())
+        async with asyncio.timeout(5):
+            while store.last_event_id() is None:
+                await asyncio.sleep(0.01)
+        task.cancel()
+    monkeypatch.setattr(ingester, "BATCH_SECONDS", 0.05)
+    monkeypatch.setattr(ingester, "DETAILS_SECONDS", 0.5)
+    asyncio.run(run())
+    with engine.connect() as conn:
+        # What did arrive is kept, and the edit stays marked for another try.
+        assert conn.execute(select(edits.c.label, edits.c.risk, edits.c.complete)).one() == ("Berlin", None, False)
 
 
 def test_details_are_filled_in_later(store, engine):
